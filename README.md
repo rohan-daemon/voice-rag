@@ -2,7 +2,12 @@
 
 A local application that transcribes voice recordings, indexes their contents, and finds passages by meaning. Use the browser interface for search, or connect ChatGPT or GitHub Copilot through MCP to answer questions using retrieved notes.
 
-The app implements **retrieval**. It has no built-in chat model or answer generator: the connected LLM generates answers. Local transcription, embeddings, and search require no LLM API key. External clients have separate account and access requirements.
+The app offers two ways to get answers:
+
+- **Production issue agent:** a REST endpoint where the app calls Claude itself. Every question is automatically grounded in retrieved transcript passages. Requires an Anthropic API key.
+- **MCP tool:** retrieval only; the connected external LLM writes the answer.
+
+Local transcription, embeddings, and search require no LLM API key. External clients have separate account and access requirements.
 
 ## How it works
 
@@ -19,12 +24,13 @@ flowchart TD
     H --> I[Passages, source filenames, scores]
     I --> J[Web page]
     I --> K[MCP client and LLM answer]
+    I --> L[RAG advisor, Claude, agent answer]
 ```
 
 1. **Transcribe:** Scan the recordings folder and invoke the `whisper` executable for each supported file. Processing is sequential and scans only the immediate directory.
 2. **Index:** Read `.txt` transcripts, split them into overlapping word chunks, and embed each chunk. Store the text, vector, source filename, and chunk index.
 3. **Search:** Embed the question, calculate cosine similarity against every stored vector, and return the best matches—five by default.
-4. **Answer through an LLM:** A client calls the MCP search tool and uses its results as context for an answer.
+4. **Answer through an LLM:** Either the built-in agent adds the results to a Claude request, or an external client calls the MCP search tool and uses its results as context.
 
 ### Technology and code map
 
@@ -36,8 +42,9 @@ flowchart TD
 | Embeddings | LangChain4j 0.31.0, `AllMiniLmL6V2QuantizedEmbeddingModel` |
 | Vector store | Custom `JsonFileEmbeddingStore`, Jackson JSON |
 | MCP | Spring AI 1.1.8 WebMVC Streamable HTTP starter |
+| Production issue agent | Spring AI 1.1.8 `ChatClient`, `RetrievalAugmentationAdvisor`, Claude |
 
-Under `src/main/java/com/voicerag`, `service` implements transcription/indexing/search, `controller` serves web requests, `store` handles vectors and persistence, `mcp` exposes the search tool, and `config` wires settings and dependencies. The HTML template is `src/main/resources/templates/index.html`.
+Under `src/main/java/com/voicerag`, `service` implements transcription/indexing/search, `controller` serves web requests, `store` handles vectors and persistence, `mcp` exposes the search tool, `agent` implements the production issue agent, and `config` wires settings and dependencies. The HTML template is `src/main/resources/templates/index.html`.
 
 **The index survives restarts.** The store saves embeddings and passages to `embeddings.json`, then reloads them at startup. A nonempty loaded store marks the index ready. No database server, Chroma, or Qdrant is required.
 
@@ -107,6 +114,10 @@ Settings are in `src/main/resources/application.properties`:
 | `voicerag.chunk-overlap` | `50` | Shared words between chunks |
 | `spring.ai.mcp.server.name` | `voice-rag` | MCP identity |
 | `spring.ai.mcp.server.version` | `1.0.0` | MCP version |
+| `spring.ai.anthropic.api-key` | `${ANTHROPIC_API_KEY:}` | Claude API key; set the environment variable, do not write the key in the file |
+| `spring.ai.anthropic.chat.options.model` | `claude-opus-5-6` | Claude model |
+| `spring.ai.anthropic.chat.options.max-tokens` | `16000` | Limit on Claude's thinking plus answer |
+| `voicerag.agent.max-results` | `5` | Passages retrieved per agent question |
 
 `${HOME}` comes from the process environment. These folders do not automatically follow the checkout when it moves. Use absolute paths for custom locations. Keep `0 <= chunk-overlap < chunk-size`; configuration is not validated by the implementation.
 
@@ -164,7 +175,7 @@ transcripts/
 
 ## Web routes and curl examples
 
-All controller routes below return **HTML**, including POST outcomes. They are not JSON APIs.
+The routes below return **HTML**, including POST outcomes. The JSON agent endpoint is described in the next section.
 
 | Method | Route | Action |
 | --- | --- | --- |
@@ -183,6 +194,61 @@ curl --get http://localhost:8080/search \
 ```
 
 Use positive result limits; the web endpoint does not validate their range. The Postman collection can exercise these routes, but its Chroma description is outdated: storage is JSON.
+
+## Production issue agent
+
+The agent answers questions about CDCB production issues using the indexed transcripts. Set the key in the terminal that starts Java, then build the index as usual:
+
+```bash
+export ANTHROPIC_API_KEY="your-key"
+mvn spring-boot:run
+```
+
+```bash
+curl http://localhost:8080/api/agent/analyze \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "The nightly payment batch is stuck. What should I check?"}'
+```
+
+```json
+{
+  "conversationId": "3f0c...",
+  "answer": "...",
+  "sources": [{"source": "recording-name.txt", "score": 0.71}],
+  "truncated": false
+}
+```
+
+To continue the investigation, send the returned `conversationId` with the next `message`. `sources` lists the passages given to Claude, not proof that the answer used them; check the citations in the answer. `truncated` means the answer hit the token limit.
+
+### How a request is processed
+
+1. `MessageChatMemoryAdvisor` adds earlier turns of the conversation.
+2. `RetrievalAugmentationAdvisor` searches the transcripts through `VoiceNotesDocumentRetriever` and adds the passages. For a follow-up, Claude first rewrites the question into a standalone search, which is one extra billed call.
+3. `ClaudeTextAdvisor` reduces Claude's reply to its answer text.
+
+Edit the agent's behavior in `src/main/resources/prompts/production-issue-agent.md`.
+
+### Errors
+
+Errors are JSON: `{"error": "..."}`.
+
+| Status | Meaning |
+| --- | --- |
+| 400 | `message` is missing or blank |
+| 409 | The index has not been built |
+| 422 | Claude declined to answer |
+| 502 | The Claude request failed or returned no answer; see the server log |
+| 503 | `ANTHROPIC_API_KEY` is not set. The rest of the app still works |
+
+### Before you use it
+
+- **Data leaves your machine.** The question, conversation history, and retrieved passages are sent to Anthropic. Confirm this is permitted for your recordings.
+- Claude Opus 5.6 requires 30-day data retention. If your organization uses zero data retention, set the model to `claude-opus-5-5`.
+- The endpoint has no authentication and each call is billed. Do not expose it publicly.
+- Conversations are kept in memory: the last 20 messages each, never expired, and lost on restart. Anyone with a conversation ID can continue it.
+- The agent only recommends checks. It cannot run queries or see live systems, and its knowledge is limited to the transcripts.
+- Spring AI 1.1.8 cannot set Claude's effort level, so Claude's default applies. It also sends a temperature by default, which current Claude models reject; `AgentConfig` removes it.
 
 ## LLM integration through MCP
 
@@ -383,7 +449,7 @@ not application-enforced validation.
 - No upload flow, folder watcher, authentication, authorization, or timestamp playback is implemented.
 - Word-based chunks do not account for the embedding tokenizer's input limit. Retrieval depends on transcription quality, chunking, model limits, and query wording.
 - Read failures can leave an incomplete index. Ready status and displayed file counts do not prove every transcript was indexed successfully; inspect logs.
-- No automated test suite is present. Building the JAR does not establish end-to-end correctness.
+- Automated tests cover the agent against a stand-in for the Claude API (`mvn test`). Transcription, the web pages, and live Claude responses are not covered.
 
 For the Streamable HTTP migration, `mvn -B package` passed with Spring Boot 3.5.7 and Spring AI 1.1.8. The server is explicitly configured with `protocol=STREAMABLE` and endpoint `/mcp`, following [Spring AI configuration](https://docs.spring.io/spring-ai/reference/1.1/api/mcp/mcp-streamable-http-server-boot-starter-docs.html). Live MCP initialization, tool discovery, and search calls were not verified because permission to start the test server outside the sandbox was declined. Live audio transcription and ChatGPT/Copilot connections were not tested. Before relying on a connection, retrieve a known transcript fact through web search and then through an actual client tool call.
 
@@ -398,8 +464,8 @@ initialization, discovery, or other protocol messages.
 Logs include retrieved transcript content. To disable these payload logs, set
 `logging.level.com.voicerag.mcp.McpToolCallObserver=OFF`.
 
-`tokens=unavailable` is intentional: this application performs retrieval and does
-not call an LLM. The external LLM client owns the prompt, final generated answer,
+`tokens=unavailable` is intentional: an MCP tool call performs retrieval only and
+does not call an LLM. The external LLM client owns the prompt, final generated answer,
 and provider token usage. Actual input/output/total token counts must be logged
 there from the model provider's usage response; tool payload size is not a token
 usage measurement. Restart the application to enable the observer.
