@@ -247,7 +247,7 @@ Errors are JSON: `{"error": "..."}`.
 - Claude Opus 5.6 requires 30-day data retention. If your organization uses zero data retention, set the model to `claude-opus-5-5`.
 - The endpoint has no authentication and each call is billed. Do not expose it publicly.
 - Conversations are kept in memory: the last 20 messages each, never expired, and lost on restart. Anyone with a conversation ID can continue it.
-- The agent only recommends checks. It cannot run queries or see live systems, and its knowledge is limited to the transcripts.
+- The system prompt tells the agent to carry out documented steps with its tools and to ask before any step that changes something. No tools are registered yet, so for now it can only recommend steps. The approval rule is an instruction to Claude, not enforced by the app; tools that change data should enforce their own checks.
 - Spring AI 1.1.8 cannot set Claude's effort level, so Claude's default applies. It also sends a temperature by default, which current Claude models reject; `AgentConfig` removes it.
 
 ## LLM integration through MCP
