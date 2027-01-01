@@ -11,6 +11,7 @@ public class VoiceRagConfig {
     private String whisperModel = "base";
     private int chunkSize = 500;
     private int chunkOverlap = 50;
+    private final Agent agent = new Agent();
 
     public String getRecordingsDir() { return recordingsDir; }
     public void setRecordingsDir(String recordingsDir) { this.recordingsDir = recordingsDir; }
@@ -26,4 +27,14 @@ public class VoiceRagConfig {
 
     public int getChunkOverlap() { return chunkOverlap; }
     public void setChunkOverlap(int chunkOverlap) { this.chunkOverlap = chunkOverlap; }
+
+    public Agent getAgent() { return agent; }
+
+    public static class Agent {
+        /** Passages retrieved for each question. */
+        private int maxResults = 5;
+
+        public int getMaxResults() { return maxResults; }
+        public void setMaxResults(int maxResults) { this.maxResults = maxResults; }
+    }
 }

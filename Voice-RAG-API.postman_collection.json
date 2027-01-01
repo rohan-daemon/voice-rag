@@ -81,6 +81,29 @@
 				"description": "Semantic search over indexed transcripts. Returns relevant text chunks with similarity scores."
 			},
 			"response": []
+		},
+		{
+			"name": "Analyze Production Issue",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"message\": \"Describe the production issue, including any error text\"\n}"
+				},
+				"url": {
+					"raw": "{{baseUrl}}/api/agent/analyze",
+					"host": ["{{baseUrl}}"],
+					"path": ["api", "agent", "analyze"]
+				},
+				"description": "Ask Claude to analyze a production issue using indexed transcripts. Returns JSON. To continue a conversation, add the returned conversationId to the next request body. Requires ANTHROPIC_API_KEY on the server; each call is billed."
+			},
+			"response": []
 		}
 	]
 }
